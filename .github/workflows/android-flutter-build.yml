@@ -130,11 +130,14 @@ jobs:
           version: 4.0.10
           actions-cache-folder: emsdk-cache
 
+      # tools/android-shizuku (module :embeddedShizuku) compiles with source/target
+      # Java 21, so the runner JDK must be 21; modules that target 17 still build
+      # fine because javac 21 supports --release 17.
       - name: Install Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Install FVM
         shell: pwsh
