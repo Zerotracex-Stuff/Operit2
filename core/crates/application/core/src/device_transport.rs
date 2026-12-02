@@ -49,6 +49,7 @@ fn encode(value: CoreValue) -> Value {
         CoreValue::Float(v) => json!({"kind":"number","value":v}),
         CoreValue::String(v) => json!({"kind":"string","value":v}),
         CoreValue::Bytes(v) => json!({"kind":"bytes","value":v.as_ref()}),
+        CoreValue::Snapshot(v) => encode(v.materialize().expect("validated Link snapshot")),
         CoreValue::List(v) => json!({"kind":"list","value":v.into_iter().map(encode).collect::<Vec<_>>()}),
         CoreValue::Map(v) => json!({"kind":"map","value":v.into_iter().map(|(k,v)|(k,encode(v))).collect::<serde_json::Map<_,_>>()}),
     }
