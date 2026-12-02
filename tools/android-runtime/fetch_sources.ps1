@@ -38,15 +38,37 @@ $items = @(
     }
 )
 
+# Retries transient download failures and verifies the pinned checksum.
+function Invoke-DownloadWithRetry {
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][string]$OutFile,
+        [Parameter(Mandatory)][string]$ExpectedSha256,
+        [int]$MaxAttempts = 5
+    )
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        try {
+            Invoke-WebRequest -Uri $Url -OutFile $OutFile
+            $actualSha256 = (Get-FileHash -Algorithm SHA256 -Path $OutFile).Hash.ToUpperInvariant()
+            if ($actualSha256 -ne $ExpectedSha256) {
+                throw "SHA256 mismatch: $actualSha256 (expected $ExpectedSha256)"
+            }
+            return
+        } catch {
+            if ($attempt -ge $MaxAttempts) {
+                throw
+            }
+            $delay = [Math]::Min(60, 5 * $attempt)
+            Write-Warning "Download attempt $attempt/$MaxAttempts failed for ${Url}: $($_.Exception.Message). Retrying in $delay seconds."
+            Start-Sleep -Seconds $delay
+        }
+    }
+}
+
 foreach ($item in $items) {
     $archivePath = Join-Path $downloadsDir $item.Archive
     Write-Host "Downloading $($item.Name)"
-    Invoke-WebRequest -Uri $item.Url -OutFile $archivePath
-
-    $actualSha256 = (Get-FileHash -Algorithm SHA256 -Path $archivePath).Hash.ToUpperInvariant()
-    if ($actualSha256 -ne $item.Sha256) {
-        throw "$($item.Archive) SHA256 mismatch: $actualSha256"
-    }
+    Invoke-DownloadWithRetry -Url $item.Url -OutFile $archivePath -ExpectedSha256 $item.Sha256
 
     $extractPath = Join-Path $sourcesDir $item.Extracted
     if (Test-Path $extractPath) {
