@@ -142,10 +142,29 @@ jobs:
           dart pub global activate fvm $env:FVM_VERSION
           "$env:APPDATA\Pub\Cache\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
+      - name: Cache project Flutter SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/fvm
+          key: ${{ runner.os }}-fvm-${{ hashFiles('apps/flutter/app/.fvmrc') }}
+
       - name: Install project Flutter SDK
         working-directory: apps/flutter/app
         shell: pwsh
-        run: fvm install --skip-pub-get
+        run: |
+          $maxAttempts = 3
+          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            fvm install --skip-pub-get
+            if ($LASTEXITCODE -eq 0) {
+              exit 0
+            }
+            if ($attempt -eq $maxAttempts) {
+              throw "fvm install failed after $maxAttempts attempts"
+            }
+            $delay = 30 * $attempt
+            Write-Warning "fvm install attempt $attempt failed; retrying in $delay seconds"
+            Start-Sleep -Seconds $delay
+          }
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
