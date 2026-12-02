@@ -69,6 +69,7 @@ jobs:
             apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin
             apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin.sha256
           key: operit2-android-runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
 
   build-android:
     needs: build-android-runtime
@@ -94,6 +95,7 @@ jobs:
             apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin
             apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin.sha256
           key: operit2-android-runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
           fail-on-cache-miss: true
 
       - name: Install bootstrap Dart
