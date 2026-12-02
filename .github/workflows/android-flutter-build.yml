@@ -2,9 +2,14 @@ name: Android Flutter Build
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (defaults to android-v<app version>-<build number>)"
+        required: false
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-android-runtime:
@@ -51,10 +56,11 @@ jobs:
           bash tools/android-runtime/build_android_tools_wsl.sh
           bash tools/android-runtime/build_alpine_rootfs_wsl.sh
 
-      - name: Upload Android terminal runtime
-        uses: actions/upload-artifact@v4
+      # Pass the runtime to the Windows build through the cache service so the
+      # workflow publishes no intermediate artifacts.
+      - name: Save Android terminal runtime
+        uses: actions/cache/save@v4
         with:
-          name: operit2-android-runtime-${{ github.sha }}
           path: |
             apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/libbash.so
             apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_busybox.so
@@ -62,8 +68,7 @@ jobs:
             apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_proot.so
             apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin
             apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin.sha256
-          if-no-files-found: error
-          retention-days: 1
+          key: operit2-android-runtime-${{ github.run_id }}-${{ github.run_attempt }}
 
   build-android:
     needs: build-android-runtime
@@ -78,11 +83,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download Android terminal runtime
-        uses: actions/download-artifact@v4
+      - name: Restore Android terminal runtime
+        uses: actions/cache/restore@v4
         with:
-          name: operit2-android-runtime-${{ github.sha }}
-          path: apps/flutter/app/android/app/src/main
+          path: |
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/libbash.so
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_busybox.so
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_loader.so
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_proot.so
+            apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin
+            apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin.sha256
+          key: operit2-android-runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
 
       - name: Install bootstrap Dart
         uses: dart-lang/setup-dart@v1
@@ -93,6 +105,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
+
       # sync_plugin_packages.py resolves tsc from .ci-tools/typescript (gitignored)
       - name: Prepare repository TypeScript compiler
         shell: pwsh
@@ -107,6 +120,14 @@ jobs:
         working-directory: plugins/packages/buildin/workflow
         shell: pwsh
         run: corepack pnpm install --frozen-lockfile
+
+      # character_cards builds its USearch WebAssembly module during plugin sync
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.10
+          actions-cache-folder: emsdk-cache
+
       - name: Install Java
         uses: actions/setup-java@v4
         with:
@@ -194,19 +215,42 @@ jobs:
         shell: pwsh
         run: python tools/build_scripts/build_android_module_release.py --enforce-lockfile
 
-      - name: Upload Android artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: operit2-android-${{ github.sha }}
-          path: tools/release/dist/operit2-app-android-arm64-v8a-*.apk
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload Android module artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: operit2-android-module-${{ github.sha }}
-          path: tools/release/dist/operit2-module-android-arm64-v8a-*.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
+      - name: Publish Android release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          $version = (Select-String -Path apps/flutter/app/pubspec.yaml -Pattern '^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$').Matches
+          if ($version.Count -ne 1) {
+            throw "apps/flutter/app/pubspec.yaml must contain exactly one release version line"
+          }
+          $buildName = $version[0].Groups[1].Value
+          $buildNumber = $version[0].Groups[2].Value
+          $tag = $env:RELEASE_TAG_INPUT
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            $tag = "android-v$buildName-$buildNumber"
+          }
+          $apk = Get-ChildItem -Path tools/release/dist -Filter operit2-app-android-arm64-v8a-*.apk | Select-Object -First 1
+          if (-not $apk) {
+            throw "Android APK was not produced in tools/release/dist"
+          }
+          $assets = @($apk.FullName)
+          $module = Get-ChildItem -Path tools/release/dist -Filter operit2-module-android-arm64-v8a-*.zip -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($module) {
+            $assets += $module.FullName
+          }
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Operit2 Android $buildName ($buildNumber)" --notes "Android APK built from $env:GITHUB_SHA." --prerelease
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to create GitHub release $tag"
+            }
+          }
+          foreach ($asset in $assets) {
+            gh release upload $tag $asset --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to upload $asset to GitHub release $tag"
+            }
+          }
+          Write-Host "Published GitHub release ${tag}: $($assets -join ', ')"
